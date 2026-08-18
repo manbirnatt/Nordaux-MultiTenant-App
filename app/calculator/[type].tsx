@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -425,6 +425,325 @@ function RefinanceCalc({ theme, onShare }: { theme: ReturnType<typeof useTheme>;
   );
 }
 
+// ─── Stress Test ───────────────────────────────────────────────────────────────
+
+function StressTestCalc({ theme, onShare }: { theme: ReturnType<typeof useTheme>; onShare: (i: CalcInputs, r: CalcResults) => void }) {
+  const [income, setIncome] = useState('120000');
+  const [debts, setDebts] = useState('500');
+  const [down, setDown] = useState('80000');
+  const [rate, setRate] = useState('5.49');
+  const [amort, setAmort] = useState('25');
+
+  const contractRate = parseNumeric(rate);
+  // OSFI stress test: qualify at higher of (contract rate + 2%) or 5.25%
+  const stressRate = Math.max(contractRate + 2, 5.25);
+
+  const atContractRate = calcAffordability({ annualIncome: parseNumeric(income), monthlyDebts: parseNumeric(debts), downPayment: parseNumeric(down), rate: contractRate, amortization: parseNumeric(amort) });
+  const atStressRate = calcAffordability({ annualIncome: parseNumeric(income), monthlyDebts: parseNumeric(debts), downPayment: parseNumeric(down), rate: stressRate, amortization: parseNumeric(amort) });
+
+  const amortOptions = ['5','10','15','20','25','30'].map(v => ({ label: `${v}yr`, value: v }));
+
+  return (
+    <>
+      <NumericField label="Annual Income" value={income} onChange={setIncome} prefix="$" theme={theme} />
+      <NumericField label="Monthly Debts" value={debts} onChange={setDebts} prefix="$" theme={theme} />
+      <NumericField label="Down Payment" value={down} onChange={setDown} prefix="$" theme={theme} />
+      <NumericField label="Contract Rate" value={rate} onChange={setRate} suffix="%" theme={theme} />
+      <PickerField label="Amortization" options={amortOptions} value={amort} onChange={setAmort} theme={theme} />
+      <View style={[noteStyle.box, { backgroundColor: theme.accent + '12', borderColor: theme.border }]}>
+        <Text style={[noteStyle.text, { color: theme.muted }]}>Stress test rate: {stressRate.toFixed(2)}% (contract + 2% or 5.25%, whichever is higher)</Text>
+      </View>
+      <ResultRow label="Max Purchase (contract rate)" value={formatCurrency(atContractRate.maxPurchasePrice)} theme={theme} />
+      <ResultRow label="Max Purchase (stress test)" value={formatCurrency(atStressRate.maxPurchasePrice)} highlight theme={theme} />
+      <ResultRow label="Reduction from stress test" value={formatCurrency(atContractRate.maxPurchasePrice - atStressRate.maxPurchasePrice)} theme={theme} />
+      <TouchableOpacity onPress={() => onShare({ income, debts, down, rate, amort }, { stressRate, ...atStressRate })} style={[shareBtn.btn, { backgroundColor: theme.accent }]}>
+        <Text style={shareBtn.text}>Share with Client</Text>
+      </TouchableOpacity>
+    </>
+  );
+}
+
+// ─── Closing Costs ──────────────────────────────────────────────────────────────
+
+function ClosingCostsCalc({ theme, onShare }: { theme: ReturnType<typeof useTheme>; onShare: (i: CalcInputs, r: CalcResults) => void }) {
+  const [price, setPrice] = useState('700000');
+  const [province, setProvince] = useState<Province>('BC');
+  const [ftb, setFtb] = useState(false);
+  const [toronto, setToronto] = useState(false);
+  const [cmhcPct, setCmhcPct] = useState('10');
+
+  const purchasePrice = parseNumeric(price);
+  const ltt = calcLTT({ province, purchasePrice, firstTimeBuyer: ftb, toronto });
+  const cmhc = calcCMHC({ purchasePrice, downPaymentPercent: parseNumeric(cmhcPct) });
+
+  // Standard closing cost estimates
+  const legalFees = 1800;
+  const titleInsurance = 350;
+  const homeInspection = 550;
+  const propertyAppraisal = 400;
+  const movingCosts = 2000;
+  const adjustments = Math.round(purchasePrice * 0.003); // ~0.3% for property tax/utility adjustments
+
+  const totalClosing = ltt.netTax + legalFees + titleInsurance + homeInspection + propertyAppraisal + movingCosts + adjustments + cmhc.premiumAmount;
+
+  return (
+    <>
+      <NumericField label="Purchase Price" value={price} onChange={setPrice} prefix="$" theme={theme} />
+      <PickerField label="Province" options={PROVINCES} value={province} onChange={v => setProvince(v as Province)} theme={theme} />
+      <NumericField label="Down Payment %" value={cmhcPct} onChange={setCmhcPct} suffix="%" theme={theme} />
+      <ToggleField label="First-Time Buyer" value={ftb} onChange={setFtb} theme={theme} />
+      {province === 'ON' && <ToggleField label="Toronto (adds municipal LTT)" value={toronto} onChange={setToronto} theme={theme} />}
+      <ResultRow label="Land Transfer Tax" value={formatCurrency(ltt.netTax)} theme={theme} />
+      {cmhc.eligible && <ResultRow label="CMHC Premium" value={formatCurrency(cmhc.premiumAmount)} theme={theme} />}
+      <ResultRow label="Legal Fees (est.)" value={formatCurrency(legalFees)} theme={theme} />
+      <ResultRow label="Title Insurance (est.)" value={formatCurrency(titleInsurance)} theme={theme} />
+      <ResultRow label="Home Inspection (est.)" value={formatCurrency(homeInspection)} theme={theme} />
+      <ResultRow label="Appraisal (est.)" value={formatCurrency(propertyAppraisal)} theme={theme} />
+      <ResultRow label="Moving Costs (est.)" value={formatCurrency(movingCosts)} theme={theme} />
+      <ResultRow label="Adjustments (est.)" value={formatCurrency(adjustments)} theme={theme} />
+      <ResultRow label="Total Closing Costs" value={formatCurrency(totalClosing)} highlight theme={theme} />
+      <TouchableOpacity onPress={() => onShare({ price, province, ftb, cmhcPct }, { totalClosing, ltt: ltt.netTax, cmhcPremium: cmhc.premiumAmount })} style={[shareBtn.btn, { backgroundColor: theme.accent }]}>
+        <Text style={shareBtn.text}>Share with Client</Text>
+      </TouchableOpacity>
+    </>
+  );
+}
+
+// ─── Rent vs Buy ────────────────────────────────────────────────────────────────
+
+function RentVsBuyCalc({ theme, onShare }: { theme: ReturnType<typeof useTheme>; onShare: (i: CalcInputs, r: CalcResults) => void }) {
+  const [price, setPrice] = useState('700000');
+  const [down, setDown] = useState('140000');
+  const [rate, setRate] = useState('5.49');
+  const [amort, setAmort] = useState('25');
+  const [rent, setRent] = useState('2800');
+  const [rentIncrease, setRentIncrease] = useState('3');
+  const [appreciation, setAppreciation] = useState('4');
+  const [years, setYears] = useState('5');
+
+  const purchasePrice = parseNumeric(price);
+  const downPayment = parseNumeric(down);
+  const annualRate = parseNumeric(rate) / 100;
+  const amortYears = parseNumeric(amort);
+  const monthlyRent = parseNumeric(rent);
+  const rentGrowth = parseNumeric(rentIncrease) / 100;
+  const priceGrowth = parseNumeric(appreciation) / 100;
+  const horizonYears = parseNumeric(years);
+
+  const principal = purchasePrice - downPayment;
+  const r = annualRate / 12;
+  const n = amortYears * 12;
+  const monthlyPayment = principal * (r * Math.pow(1 + r, n)) / (Math.pow(1 + r, n) - 1);
+
+  // Buy costs over horizon
+  const totalMortgagePaid = monthlyPayment * 12 * horizonYears;
+  const futureValue = purchasePrice * Math.pow(1 + priceGrowth, horizonYears);
+  const equityGain = futureValue - purchasePrice;
+  const netBuyCost = totalMortgagePaid - equityGain;
+
+  // Rent costs over horizon (compounding rent increase)
+  let totalRentPaid = 0;
+  let currentRent = monthlyRent;
+  for (let y = 0; y < horizonYears; y++) {
+    totalRentPaid += currentRent * 12;
+    currentRent *= (1 + rentGrowth);
+  }
+
+  const buyCheaper = netBuyCost < totalRentPaid;
+  const amortOptions = ['5','10','15','20','25','30'].map(v => ({ label: `${v}yr`, value: v }));
+  const yearOptions = ['3','5','7','10','15','20'].map(v => ({ label: `${v}yr`, value: v }));
+
+  return (
+    <>
+      <NumericField label="Purchase Price" value={price} onChange={setPrice} prefix="$" theme={theme} />
+      <NumericField label="Down Payment" value={down} onChange={setDown} prefix="$" theme={theme} />
+      <NumericField label="Mortgage Rate" value={rate} onChange={setRate} suffix="%" theme={theme} />
+      <PickerField label="Amortization" options={amortOptions} value={amort} onChange={setAmort} theme={theme} />
+      <NumericField label="Current Monthly Rent" value={rent} onChange={setRent} prefix="$" theme={theme} />
+      <NumericField label="Annual Rent Increase" value={rentIncrease} onChange={setRentIncrease} suffix="%" theme={theme} />
+      <NumericField label="Annual Home Appreciation" value={appreciation} onChange={setAppreciation} suffix="%" theme={theme} />
+      <PickerField label="Time Horizon" options={yearOptions} value={years} onChange={setYears} theme={theme} />
+      <ResultRow label="Monthly Mortgage Payment" value={formatCurrency(monthlyPayment)} theme={theme} />
+      <ResultRow label={`Total Mortgage Paid (${horizonYears}yr)`} value={formatCurrency(totalMortgagePaid)} theme={theme} />
+      <ResultRow label="Projected Home Value" value={formatCurrency(futureValue)} theme={theme} />
+      <ResultRow label="Equity Gain" value={formatCurrency(equityGain)} theme={theme} />
+      <ResultRow label={`Net Buy Cost (${horizonYears}yr)`} value={formatCurrency(netBuyCost)} theme={theme} />
+      <ResultRow label={`Total Rent Paid (${horizonYears}yr)`} value={formatCurrency(totalRentPaid)} theme={theme} />
+      <View style={[noteStyle.box, { backgroundColor: (buyCheaper ? theme.green : theme.gold) + '18', borderColor: buyCheaper ? theme.green : theme.gold }]}>
+        <Text style={[noteStyle.text, { color: buyCheaper ? theme.green : theme.gold, fontWeight: '700' }]}>
+          {buyCheaper ? `Buying is cheaper by ${formatCurrency(totalRentPaid - netBuyCost)} over ${horizonYears} years` : `Renting is cheaper by ${formatCurrency(netBuyCost - totalRentPaid)} over ${horizonYears} years`}
+        </Text>
+      </View>
+      <TouchableOpacity onPress={() => onShare({ price, down, rate, rent, years }, { netBuyCost, totalRentPaid, futureValue })} style={[shareBtn.btn, { backgroundColor: theme.accent }]}>
+        <Text style={shareBtn.text}>Share with Client</Text>
+      </TouchableOpacity>
+    </>
+  );
+}
+
+// ─── Renewal Comparison ─────────────────────────────────────────────────────────
+
+function RenewalCalc({ theme, onShare }: { theme: ReturnType<typeof useTheme>; onShare: (i: CalcInputs, r: CalcResults) => void }) {
+  const [balance, setBalance] = useState('350000');
+  const [amort, setAmort] = useState('20');
+  const [rateA, setRateA] = useState('5.49');
+  const [rateB, setRateB] = useState('4.99');
+  const [termYears, setTermYears] = useState('5');
+
+  const principal = parseNumeric(balance);
+  const n = parseNumeric(amort) * 12;
+  const termMonths = parseNumeric(termYears) * 12;
+
+  function monthlyFor(annualRate: number) {
+    const r = annualRate / 1200;
+    return principal * (r * Math.pow(1 + r, n)) / (Math.pow(1 + r, n) - 1);
+  }
+
+  const payA = monthlyFor(parseNumeric(rateA));
+  const payB = monthlyFor(parseNumeric(rateB));
+  const totalA = payA * termMonths;
+  const totalB = payB * termMonths;
+  const saving = totalA - totalB;
+
+  const termOptions = ['1','2','3','4','5'].map(v => ({ label: `${v}yr`, value: v }));
+  const amortOptions = ['5','10','15','20','25'].map(v => ({ label: `${v}yr`, value: v }));
+
+  return (
+    <>
+      <NumericField label="Renewal Balance" value={balance} onChange={setBalance} prefix="$" theme={theme} />
+      <PickerField label="Remaining Amortization" options={amortOptions} value={amort} onChange={setAmort} theme={theme} />
+      <PickerField label="Term Length" options={termOptions} value={termYears} onChange={setTermYears} theme={theme} />
+      <NumericField label="Offer A Rate" value={rateA} onChange={setRateA} suffix="%" theme={theme} />
+      <NumericField label="Offer B Rate" value={rateB} onChange={setRateB} suffix="%" theme={theme} />
+      <ResultRow label="Offer A Monthly Payment" value={formatCurrency(payA)} theme={theme} />
+      <ResultRow label="Offer B Monthly Payment" value={formatCurrency(payB)} theme={theme} />
+      <ResultRow label={`Offer A Total (${termYears}yr)`} value={formatCurrency(totalA)} theme={theme} />
+      <ResultRow label={`Offer B Total (${termYears}yr)`} value={formatCurrency(totalB)} theme={theme} />
+      <ResultRow label="Savings with Offer B" value={formatCurrency(Math.max(saving, 0))} highlight theme={theme} />
+      <TouchableOpacity onPress={() => onShare({ balance, amort, rateA, rateB, termYears }, { payA, payB, totalA, totalB, saving })} style={[shareBtn.btn, { backgroundColor: theme.accent }]}>
+        <Text style={shareBtn.text}>Share with Client</Text>
+      </TouchableOpacity>
+    </>
+  );
+}
+
+// ─── FHSA / RRSP HBP ───────────────────────────────────────────────────────────
+
+function FHSACalc({ theme, onShare }: { theme: ReturnType<typeof useTheme>; onShare: (i: CalcInputs, r: CalcResults) => void }) {
+  const [income, setIncome] = useState('95000');
+  const [fhsaBalance, setFhsaBalance] = useState('40000');
+  const [rrspBalance, setRrspBalance] = useState('30000');
+  const [years, setYears] = useState('3');
+  const [annualContrib, setAnnualContrib] = useState('8000');
+
+  const annualIncome = parseNumeric(income);
+  const currentFHSA = parseNumeric(fhsaBalance);
+  const currentRRSP = parseNumeric(rrspBalance);
+  const horizonYears = parseNumeric(years);
+  const yearlyContrib = Math.min(parseNumeric(annualContrib), 8000); // FHSA max is $8k/yr
+
+  // FHSA: $8k/yr max, $40k lifetime max, tax-deductible contributions
+  const fhsaLifetimeMax = 40000;
+  const fhsaRoom = Math.max(fhsaLifetimeMax - currentFHSA, 0);
+  const fhsaContribOver = Math.min(yearlyContrib * horizonYears, fhsaRoom);
+  const fhsaProjected = currentFHSA + fhsaContribOver;
+
+  // RRSP HBP: withdraw up to $60k (as of 2024 budget), repay over 15 years
+  const rrspHBPMax = 60000;
+  const rrspWithdrawable = Math.min(currentRRSP, rrspHBPMax);
+  const rrspAnnualRepayment = rrspWithdrawable / 15;
+
+  // Marginal tax rate estimate (simplified)
+  const marginalRate = annualIncome > 150000 ? 0.43 : annualIncome > 100000 ? 0.40 : annualIncome > 55000 ? 0.33 : 0.25;
+  const fhsaTaxRefund = fhsaContribOver * marginalRate;
+
+  const totalDownPaymentPotential = fhsaProjected + rrspWithdrawable;
+  const yearOptions = ['1','2','3','4','5'].map(v => ({ label: `${v}yr`, value: v }));
+
+  return (
+    <>
+      <NumericField label="Annual Income" value={income} onChange={setIncome} prefix="$" theme={theme} />
+      <NumericField label="Current FHSA Balance" value={fhsaBalance} onChange={setFhsaBalance} prefix="$" theme={theme} />
+      <NumericField label="Current RRSP Balance" value={rrspBalance} onChange={setRrspBalance} prefix="$" theme={theme} />
+      <NumericField label="Annual FHSA Contribution" value={annualContrib} onChange={setAnnualContrib} prefix="$" theme={theme} />
+      <PickerField label="Years Until Purchase" options={yearOptions} value={years} onChange={setYears} theme={theme} />
+      <View style={[noteStyle.box, { backgroundColor: theme.accent + '10', borderColor: theme.border }]}>
+        <Text style={[noteStyle.text, { color: theme.muted }]}>FHSA: $8,000/yr max · $40,000 lifetime max · tax-deductible</Text>
+      </View>
+      <ResultRow label="FHSA at Purchase" value={formatCurrency(fhsaProjected)} theme={theme} />
+      <ResultRow label="Est. Tax Refund from FHSA" value={formatCurrency(fhsaTaxRefund)} theme={theme} />
+      <ResultRow label="RRSP HBP Withdrawable" value={formatCurrency(rrspWithdrawable)} theme={theme} />
+      <ResultRow label="RRSP Annual Repayment" value={formatCurrency(rrspAnnualRepayment)} theme={theme} />
+      <ResultRow label="Total Down Payment Potential" value={formatCurrency(totalDownPaymentPotential)} highlight theme={theme} />
+      <TouchableOpacity onPress={() => onShare({ income, fhsaBalance, rrspBalance, annualContrib, years }, { fhsaProjected, fhsaTaxRefund, rrspWithdrawable, totalDownPaymentPotential })} style={[shareBtn.btn, { backgroundColor: theme.accent }]}>
+        <Text style={shareBtn.text}>Share with Client</Text>
+      </TouchableOpacity>
+    </>
+  );
+}
+
+// ─── Fixed vs Variable ──────────────────────────────────────────────────────────
+
+function FixedVsVariableCalc({ theme, onShare }: { theme: ReturnType<typeof useTheme>; onShare: (i: CalcInputs, r: CalcResults) => void }) {
+  const [balance, setBalance] = useState('500000');
+  const [fixedRate, setFixedRate] = useState('5.49');
+  const [variableRate, setVariableRate] = useState('5.20');
+  const [rateChangeYear, setRateChangeYear] = useState('2');
+  const [rateChangeAmt, setRateChangeAmt] = useState('0.5');
+  const [termYears, setTermYears] = useState('5');
+  const [amort, setAmort] = useState('25');
+
+  const principal = parseNumeric(balance);
+  const fRate = parseNumeric(fixedRate) / 1200;
+  const vRate = parseNumeric(variableRate) / 1200;
+  const n = parseNumeric(amort) * 12;
+  const termMonths = parseNumeric(termYears) * 12;
+  const changeMonth = parseNumeric(rateChangeYear) * 12;
+  const rateShift = parseNumeric(rateChangeAmt) / 1200;
+
+  const fixedMonthly = principal * (fRate * Math.pow(1 + fRate, n)) / (Math.pow(1 + fRate, n) - 1);
+  const fixedTotal = fixedMonthly * termMonths;
+
+  // Variable: rate changes partway through term
+  const varMonthly1 = principal * (vRate * Math.pow(1 + vRate, n)) / (Math.pow(1 + vRate, n) - 1);
+  const vRate2 = vRate + rateShift;
+  const varMonthly2 = principal * (vRate2 * Math.pow(1 + vRate2, n)) / (Math.pow(1 + vRate2, n) - 1);
+  const varTotal = (varMonthly1 * changeMonth) + (varMonthly2 * Math.max(termMonths - changeMonth, 0));
+
+  const fixedCheaper = fixedTotal < varTotal;
+  const diff = Math.abs(fixedTotal - varTotal);
+
+  const termOptions = ['3','4','5'].map(v => ({ label: `${v}yr`, value: v }));
+  const amortOptions = ['20','25','30'].map(v => ({ label: `${v}yr`, value: v }));
+  const changeYearOptions = ['1','2','3','4'].map(v => ({ label: `Year ${v}`, value: v }));
+  const changeAmtOptions = ['-0.5','-0.25','0','0.25','0.5','0.75','1.0'].map(v => ({ label: `${parseFloat(v) >= 0 ? '+' : ''}${v}%`, value: v }));
+
+  return (
+    <>
+      <NumericField label="Mortgage Balance" value={balance} onChange={setBalance} prefix="$" theme={theme} />
+      <PickerField label="Amortization" options={amortOptions} value={amort} onChange={setAmort} theme={theme} />
+      <PickerField label="Term Length" options={termOptions} value={termYears} onChange={setTermYears} theme={theme} />
+      <NumericField label="Fixed Rate" value={fixedRate} onChange={setFixedRate} suffix="%" theme={theme} />
+      <NumericField label="Current Variable Rate" value={variableRate} onChange={setVariableRate} suffix="%" theme={theme} />
+      <PickerField label="Rate Change In" options={changeYearOptions} value={rateChangeYear} onChange={setRateChangeYear} theme={theme} />
+      <PickerField label="Rate Change Amount" options={changeAmtOptions} value={rateChangeAmt} onChange={setRateChangeAmt} theme={theme} />
+      <ResultRow label="Fixed Monthly" value={formatCurrency(fixedMonthly)} theme={theme} />
+      <ResultRow label={`Variable Monthly (yr 1–${rateChangeYear})`} value={formatCurrency(varMonthly1)} theme={theme} />
+      <ResultRow label={`Variable Monthly (after yr ${rateChangeYear})`} value={formatCurrency(varMonthly2)} theme={theme} />
+      <ResultRow label={`Fixed Total (${termYears}yr)`} value={formatCurrency(fixedTotal)} theme={theme} />
+      <ResultRow label={`Variable Total (${termYears}yr)`} value={formatCurrency(varTotal)} theme={theme} />
+      <View style={[noteStyle.box, { backgroundColor: (fixedCheaper ? theme.green : theme.gold) + '18', borderColor: fixedCheaper ? theme.green : theme.gold }]}>
+        <Text style={[noteStyle.text, { color: fixedCheaper ? theme.green : theme.gold, fontWeight: '700' }]}>
+          {fixedCheaper ? `Fixed saves ${formatCurrency(diff)} over ${termYears} years` : `Variable saves ${formatCurrency(diff)} over ${termYears} years`}
+        </Text>
+      </View>
+      <TouchableOpacity onPress={() => onShare({ balance, fixedRate, variableRate, termYears }, { fixedTotal, varTotal, fixedMonthly, varMonthly1 })} style={[shareBtn.btn, { backgroundColor: theme.accent }]}>
+        <Text style={shareBtn.text}>Share with Client</Text>
+      </TouchableOpacity>
+    </>
+  );
+}
+
 const shareBtn = StyleSheet.create({
   btn: { borderRadius: 12, paddingVertical: 15, alignItems: 'center', marginTop: 20 },
   text: { color: '#fff', fontWeight: '700', fontSize: 15 },
@@ -438,12 +757,18 @@ const noteStyle = StyleSheet.create({
 // ─── Calculator metadata ────────────────────────────────────────────────────────
 
 const CALC_META: Record<string, { title: string }> = {
-  'mortgage-payment': { title: 'Mortgage Payment' },
-  'affordability': { title: 'Affordability' },
-  'cmhc-premium': { title: 'CMHC Premium' },
-  'land-transfer-tax': { title: 'Land Transfer Tax' },
-  'prepayment-penalty': { title: 'Prepayment Penalty' },
-  'refinance-break-even': { title: 'Refinance Break-Even' },
+  'mortgage-payment':    { title: 'Mortgage Payment' },
+  'affordability':       { title: 'Affordability' },
+  'cmhc-premium':        { title: 'CMHC Premium' },
+  'land-transfer-tax':   { title: 'Land Transfer Tax' },
+  'prepayment-penalty':  { title: 'Prepayment Penalty' },
+  'refinance-break-even':{ title: 'Refinance Break-Even' },
+  'stress-test':         { title: 'Stress Test' },
+  'closing-costs':       { title: 'Closing Costs' },
+  'rent-vs-buy':         { title: 'Rent vs Buy' },
+  'renewal-comparison':  { title: 'Renewal Comparison' },
+  'fhsa-rrsp':           { title: 'FHSA / RRSP HBP' },
+  'fixed-vs-variable':   { title: 'Fixed vs Variable' },
 };
 
 // ─── Screen ─────────────────────────────────────────────────────────────────────
@@ -471,8 +796,14 @@ export default function CalculatorScreen() {
       case 'affordability': return <AffordabilityCalc theme={theme} onShare={handleShare} />;
       case 'cmhc-premium': return <CMHCCalc theme={theme} onShare={handleShare} />;
       case 'land-transfer-tax': return <LTTCalc theme={theme} onShare={handleShare} />;
-      case 'prepayment-penalty': return <PrepaymentCalc theme={theme} onShare={handleShare} />;
+      case 'prepayment-penalty':   return <PrepaymentCalc theme={theme} onShare={handleShare} />;
       case 'refinance-break-even': return <RefinanceCalc theme={theme} onShare={handleShare} />;
+      case 'stress-test':          return <StressTestCalc theme={theme} onShare={handleShare} />;
+      case 'closing-costs':        return <ClosingCostsCalc theme={theme} onShare={handleShare} />;
+      case 'rent-vs-buy':          return <RentVsBuyCalc theme={theme} onShare={handleShare} />;
+      case 'renewal-comparison':   return <RenewalCalc theme={theme} onShare={handleShare} />;
+      case 'fhsa-rrsp':            return <FHSACalc theme={theme} onShare={handleShare} />;
+      case 'fixed-vs-variable':    return <FixedVsVariableCalc theme={theme} onShare={handleShare} />;
       default:
         return <Text style={[styles.unknown, { color: theme.muted }]}>Unknown calculator type.</Text>;
     }
